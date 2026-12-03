@@ -1,6 +1,6 @@
 # Reference Book Library Skill
 
-[简体中文](README.md)
+[简体中文](README.md#chinese) | [Bilingual overview](README.md)
 
 A local PDF library skill for Codex. Find a book or paper, locate the relevant evidence pages, and verify citations against the original PDF. Book search uses SQLite FTS5 and bookmarks. Paper search supports staged metadata lookup, Chinese-to-English term mapping, and BM25 page ranking.
 
