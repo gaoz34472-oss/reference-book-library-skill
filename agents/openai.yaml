@@ -1,0 +1,4 @@
+interface:
+  display_name: "本地参考文献库"
+  short_description: "检索本地 PDF 书籍与论文，定位证据页并核对引用出处"
+  default_prompt: "在我的本地文献库查找这个问题的证据，并给出文献题名和 PDF 页序。"
