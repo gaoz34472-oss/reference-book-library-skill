@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from pathlib import Path
 import re
 from typing import Literal
 
@@ -37,10 +38,10 @@ def search_papers(keywords: str, stage: Literal["title", "keywords", "abstract"]
 
 
 @tool
-def search_paper_pages(paper: str, keywords: str) -> dict:
-    """Find up to three PDF page locations in the given paper using local BM25 and bilingual aliases."""
+def search_paper_pages(paper: str, keywords: str, granularity: Literal['page','passage','section'] = 'page') -> dict:
+    """Locate evidence. Passage targets paragraphs; section uses catalog boundaries. Read all needed evidence_pages before citing."""
     validate_paper(paper)
-    result = search_pages(paper, keywords)
+    result = search_pages(paper, keywords,granularity=granularity)
     return {"paper": paper, "mode": result["match_mode"], "hits": result["results"]}
 
 
@@ -54,7 +55,14 @@ def read_paper_pages(paper: str, pages: list[int]) -> dict:
     return {"paper": paper, "pages": read_pages(paper, pages)}
 
 
-TOOLS = {item.name: item for item in (search_papers, search_paper_pages, read_paper_pages)}
+@tool
+def search_library_fulltext(keywords: str, granularity: Literal['page','passage','section'] = 'page') -> dict:
+    """Find PDF evidence across the catalog if metadata misses the topic. Requires a prebuilt paper_search_index cache."""
+    result = run_library('paper_bm25.py', 'search', '--all', '--limit', '5','--granularity',granularity, '--', keywords)
+    return {'mode': result['match_mode'], 'hits': [hit for hit in result['results'] if hit.get('pdf_page') is not None]}
+
+
+TOOLS = {item.name: item for item in (search_papers, search_paper_pages, read_paper_pages, search_library_fulltext)}
 
 
 def execute_tool(name, arguments):
@@ -66,13 +74,14 @@ def execute_tool(name, arguments):
         return {"error": str(error)}
 
 
-def run_agent(model, question):
+def run_agent(model, question, trace=None):
     first = model.bind_tools(list(TOOLS.values()), tool_choice="required")
     later = model.bind_tools(list(TOOLS.values()), tool_choice="auto")
     history = [SystemMessage(content=PROMPT), HumanMessage(content=question)]
     read_refs = set()
     remaining = MAX_TOOL_CALLS
     requested_evidence = False
+    seen = set()
 
     for turn in range(MAX_TOOL_CALLS):
         response = invoke(first if turn == 0 else later, history)
@@ -98,9 +107,17 @@ def run_agent(model, question):
             else:
                 remaining -= 1
                 print(f"Tool {name}: {json.dumps(arguments, ensure_ascii=False)}", flush=True)
-                result = execute_tool(name, arguments)
+                fingerprint = (name, json.dumps(arguments, sort_keys=True, ensure_ascii=False))
+                if fingerprint in seen:
+                    result = {'error': 'Identical request already attempted. Change the terms, read a different page, or stop.'}
+                else:
+                    seen.add(fingerprint)
+                    result = execute_tool(name, arguments)
                 if name == "read_paper_pages" and "pages" in result:
                     read_refs.update((result["paper"], page["pdf_page"]) for page in result["pages"])
+            if trace is not None:
+                trace.append({'tool': name, 'arguments': arguments, 'remaining_calls': remaining,
+                              'error': result.get('error'), 'pages_read': [list(ref) for ref in sorted(read_refs)]})
             history.append(ToolMessage(
                 content=json.dumps(result, ensure_ascii=False), tool_call_id=call["id"]
             ))
@@ -116,8 +133,12 @@ def run_agent(model, question):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("question")
+    parser.add_argument('--trace', type=Path, help='write a private local tool-call trace (queries and IDs, no page text)')
     args = parser.parse_args()
-    answer, read_refs = run_agent(make_model(), args.question)
+    trace = []
+    answer, read_refs = run_agent(make_model(), args.question, trace)
+    if args.trace:
+        args.trace.write_text(json.dumps(trace, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     refs = ", ".join(f"{paper} PDF p.{page}" for paper, page in sorted(read_refs))
     print(f"\n{answer}\n\nPages read: {refs or 'none'}")
     unchecked = cited_pages(answer) - read_refs

@@ -120,6 +120,46 @@ class LangChainExamplesTest(unittest.TestCase):
                 self.assertTrue(tracing_is_enabled())
                 self.assertFalse(invoke(TracingProbe(), {}))
 
+    def test_fulltext_fallback_and_duplicate_trace(self):
+        from langchain_core.messages import AIMessage, ToolMessage
+        subprocess.run([sys.executable, '-B', str(ROOT / 'scripts' / 'paper_search_index.py'), 'build'],
+                       check=True, env=self.env, capture_output=True)
+        responses = [
+            AIMessage(content='', tool_calls=[{'name':'search_library_fulltext', 'args':{'keywords':'excess volume'}, 'id':'a'}]),
+            AIMessage(content='', tool_calls=[{'name':'search_library_fulltext', 'args':{'keywords':'excess volume'}, 'id':'b'}]),
+            AIMessage(content='', tool_calls=[{'name':'read_paper_pages', 'args':{'paper':self.paper,'pages':[2]}, 'id':'c'}]),
+            AIMessage(content=f'Definition [{self.paper}, PDF p.2].'),
+        ]
+        received = []
+        class FakeModel:
+            def bind_tools(self, tools, *, tool_choice):
+                return self
+            def invoke(self, history):
+                if isinstance(history[-1], ToolMessage):
+                    received.append(json.loads(history[-1].content))
+                return responses.pop(0)
+        trace = []
+        with patch.dict(os.environ, self.env), patch.object(sys, 'path', [str(EXAMPLES), *sys.path]):
+            from agent_rag import run_agent
+            with redirect_stdout(io.StringIO()):
+                _, pages = run_agent(FakeModel(), 'Find evidence in the full catalog.', trace)
+        self.assertEqual(received[0]['hits'][0]['paper'], self.paper)
+        self.assertIn('Identical request', received[1]['error'])
+        self.assertEqual(pages, {(self.paper, 2)})
+        self.assertEqual(len(trace), 3)
+        self.assertNotIn('text', trace[-1])
+        self.assertEqual(trace[-1]['remaining_calls'], 5)
+
+    def test_fixed_deduplicates_all_section_evidence_pages(self):
+        with patch.object(sys,'path',[str(EXAMPLES),*sys.path]):
+            from fixed_rag import prepare_evidence
+            with patch('fixed_rag.search_pages',return_value={'lookup_terms':['alpha'],'results':[
+                    {'pdf_page':2,'evidence_pages':[2,3]},{'pdf_page':3,'evidence_pages':[3,4]}]}):
+                with patch('fixed_rag.read_pages',return_value=[{'pdf_page':2,'text':'alpha evidence'}]) as read:
+                    result=prepare_evidence({'paper':'paperTEST','query':'alpha','granularity':'section'})
+            read.assert_called_once_with('paperTEST',[2,3,4])
+            self.assertEqual(result['pages'],[2,3,4])
+
     def test_agent_abstains_if_no_pdf_page_was_read(self):
         from langchain_core.messages import AIMessage
 

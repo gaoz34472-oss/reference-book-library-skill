@@ -13,11 +13,13 @@ from common import NO_EVIDENCE, TOP_K, cited_pages, invoke, make_model, read_pag
 
 def prepare_evidence(request):
     paper, query = request["paper"], request["query"]
-    retrieval = search_pages(paper, query)
-    pages = [hit["pdf_page"] for hit in retrieval["results"]]
+    retrieval = search_pages(paper, query, granularity=request.get('granularity','page'))
+    candidate_pages = list(dict.fromkeys(number for hit in retrieval['results']
+                                        for number in (hit.get('evidence_pages') or [hit['pdf_page']])))
+    pages = candidate_pages[:5]
     evidence = read_pages(paper, pages) if pages else []
     return {
-        **request, "pages": pages, "lookup_terms": retrieval["lookup_terms"],
+        **request, "pages": pages, 'omitted_evidence_pages':len(candidate_pages)-len(pages), "lookup_terms": retrieval["lookup_terms"],
         "context": "\n\n".join(
             f"[{paper}, PDF p.{page['pdf_page']}]\n{page['text']}" for page in evidence
         ),
@@ -43,14 +45,16 @@ def make_chain(model=None):
     return retrieve | RunnablePassthrough.assign(answer=answer)
 
 
-def demo(paper, question, query, generate):
+def demo(paper, question, query, generate, granularity='page'):
     result = invoke(
         make_chain(make_model() if generate else None),
-        {"paper": paper, "question": question, "query": query},
+        {"paper": paper, "question": question, "query": query,'granularity':granularity},
     )
     print(f"Query: {query}")
     print(f"Expanded terms: {', '.join(result['lookup_terms']) or 'none'}")
     print(f"Retrieved PDF pages: {result['pages']}")
+    if result['omitted_evidence_pages']:
+        print(f"Unread candidate pages beyond the five-page budget: {result['omitted_evidence_pages']}")
     if not generate:
         for message in result["messages"]:
             print(f"{message.type}: {' '.join(str(message.content).split())[:240]}")
@@ -98,11 +102,12 @@ def main():
     ask.add_argument("--question", required=True)
     ask.add_argument("--keywords", help="short retrieval query, defaulting to the question")
     ask.add_argument("--generate", action="store_true")
+    ask.add_argument('--granularity',choices=['page','passage','section'],default='page')
     measure = commands.add_parser("benchmark", help="compare retrieval with a JSON case list")
     measure.add_argument("--cases", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "demo":
-        demo(args.paper, args.question, args.keywords or args.question, args.generate)
+        demo(args.paper, args.question, args.keywords or args.question, args.generate,args.granularity)
     else:
         benchmark(json.loads(args.cases.read_text(encoding="utf-8")))
 

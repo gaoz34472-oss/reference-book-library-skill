@@ -52,6 +52,10 @@ The model can search the catalog, locate likely pages, read evidence, and follow
 
 Both examples disable LangSmith tracing for their invocations. The fixed preview and benchmark modes run locally.
 
+Fixed `demo` accepts `--granularity page|passage|section`. The agent's scoped and full-catalog search tools expose the same optional argument. Fixed RAG deduplicates evidence pages and reads at most five; any omitted candidate pages are reported. Section hits can span several pages, so their full `evidence_pages` list matters. Retrieval can locate evidence without proving that it supports the requested conclusion.
+
+Evidence reads now verify the indexed source hash. Build `python scripts/paper_search_index.py build` to enable the agent's optional full-catalog fallback when metadata misses a topic. Exact repeated tool requests are rejected within the existing eight-call budget. `--trace /private/path/trace.json` saves tool arguments and pages read locally, without page text; queries and document IDs in this trace may still be private. A trace demonstrates the tool flow, not answer correctness.
+
 For PowerShell 7, enter a key without displaying it in the terminal.
 
 ```powershell

@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -11,7 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unicodedata
 
-from library_paths import INDEX
+from library_paths import HOME
 
 
 def pdf_files(sources):
@@ -57,9 +58,9 @@ def outline(reader, items):
 def read_pdf(source, prefix):
     from pypdf import PdfReader
 
-    with source.open("rb") as stream:
-        sha = hashlib.file_digest(stream, "sha256").hexdigest()
-        stream.seek(0)
+    data = source.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    with BytesIO(data) as stream:
         reader = PdfReader(stream)
         title = str((reader.metadata or {}).get("/Title") or "").strip() or source.stem
         label = reader.page_labels
@@ -84,7 +85,7 @@ def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def build_books(directory, files, category):
+def build_books(directory, files, category, reader=read_pdf):
     catalog, profiles = {}, []
     with closing(sqlite3.connect(directory / "library.sqlite3")) as db, db:
         db.executescript("""
@@ -96,7 +97,7 @@ def build_books(directory, files, category):
             CREATE VIRTUAL TABLE search USING fts5(tokens, tokenize='porter unicode61');
         """)
         for path in files:
-            info, pages = read_pdf(path, "book")
+            info, pages = reader(path, "book")
             key = info["id"]
             if key in catalog:
                 continue
@@ -122,12 +123,12 @@ def build_books(directory, files, category):
     return len(catalog)
 
 
-def build_papers(directory, destination, files, category):
+def build_papers(directory, destination, files, category, reader=read_pdf):
     index_dir = directory / "paper-pages"
     index_dir.mkdir()
     catalog = {}
     for path in files:
-        info, pages = read_pdf(path, "paper")
+        info, pages = reader(path, "paper")
         key = info["id"]
         if key in catalog:
             continue
@@ -168,12 +169,21 @@ def main():
     parser.add_argument("--books", action="append", default=[], help="book PDF or directory, repeatable")
     parser.add_argument("--papers", action="append", default=[], help="paper PDF or directory, repeatable")
     parser.add_argument("--category", default="general", help="category assigned to this batch")
+    parser.add_argument("--sync", action="store_true", help="incrementally import and atomically publish a new generation")
+    parser.add_argument("--prune", action="store_true", help="with --sync, remove missing sources from the active index only")
     args = parser.parse_args()
     try:
+        if args.prune and not args.sync:
+            raise ValueError('--prune requires --sync')
+        if args.sync:
+            from sync_index import sync
+            result = sync(args.books, args.papers, HOME, args.category, prune=args.prune)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         books, papers = pdf_files(args.books), pdf_files(args.papers)
         if not books and not papers:
             raise ValueError("No PDFs found. Pass at least one existing PDF via --books or --papers.")
-        result = build(books, papers, INDEX, args.category)
+        result = build(books, papers, HOME, args.category)
     except (OSError, ValueError, ImportError, sqlite3.Error) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
         return 2

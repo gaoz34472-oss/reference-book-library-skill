@@ -38,21 +38,22 @@ def run_library(script, *args):
     return data
 
 
-def search_pages(paper, query, *, bm25=True):
+def search_pages(paper, query, *, bm25=True, granularity='page'):
     script = "paper_bm25.py" if bm25 else "paper_text.py"
-    result = run_library(script, "search", "--paper", paper, "--limit", str(TOP_K), "--", query)
+    extra = ['--granularity',granularity] if bm25 else []
+    result = run_library(script, "search", "--paper", paper, "--limit", str(TOP_K), *extra, "--", query)
     result["results"] = [hit for hit in result["results"] if hit.get("pdf_page") is not None]
     return result
 
 
 def read_pages(paper, pages):
     data = run_library(
-        "paper_text.py", "read", "--paper", paper, "--pages", ",".join(map(str, pages))
+        "paper_evidence.py", "read", "--paper", paper, "--pages", ",".join(map(str, pages))
     )
     if data["page_unit"] != "pdf_page":
         raise ValueError("This example expects PDF page numbers.")
     by_page = {page["pdf_page"]: page for page in data["pages"]}
-    return [{"pdf_page": number, "text": by_page[number]["text"]} for number in pages]
+    return [{**by_page[number], 'source_verified': data['source_verified']} for number in pages]
 
 
 def make_model():

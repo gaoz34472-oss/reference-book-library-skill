@@ -16,3 +16,10 @@ papers.json
 .venv/
 __pycache__/
 *.py[cod]
+.benchmark/
+.superpowers/
+docs/superpowers/
+.book-search/
+.generations/
+.pending/
+current.json

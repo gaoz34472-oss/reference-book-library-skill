@@ -10,6 +10,10 @@ import sys
 import unicodedata
 
 from library_paths import INDEX, RESOURCES
+from paper_search_index import cache_path, excerpt, location, search_cache, search_text
+from paper_search_index import result_item
+from evidence_chunks import GRANULARITIES, units
+from retrieval_rank import memory_index, insert_unit, rank
 
 WORD = re.compile(r"[a-z0-9]+")
 
@@ -34,6 +38,8 @@ def expand(query):
     matched = list(dict.fromkeys(pattern.findall(query))) if aliases else []
     explicit = list(dict.fromkeys(WORD.findall(query)))
     groups = [tuple(aliases[term]) for term in matched] + [(word,) for word in explicit]
+    if not groups:
+        groups = [(term,) for term in re.findall(r'[\u3400-\u9fff]+', query)]
     groups = list(dict.fromkeys(groups))
     lookup = list(dict.fromkeys(term for group in groups for term in group))
     return {
@@ -47,7 +53,7 @@ def make_clauses(groups):
     clauses = []
     for group in groups:
         phrases = list(dict.fromkeys(
-            " ".join(WORD.findall(normalize(phrase))) for phrase in group
+            search_text(phrase) for phrase in group
         ))
         quoted = [f'"{phrase}"' for phrase in phrases if phrase]
         if quoted:
@@ -61,61 +67,44 @@ def page_rows(papers):
         for item in load_json(Path(paper["page_text_file"])):
             text = item["text"]
             if text.strip():
-                yield {
-                    "paper": paper["id"],
-                    "title": paper["title"],
-                    "page_unit": unit,
-                    "pdf_page": item.get("pdf_page"),
-                    "content_unit": item.get("content_unit"),
-                    "locator": item.get("locator"),
-                    "ocr_status": item.get("ocr_status"),
-                    "low_text": item.get("low_text"),
-                }, text
+                yield location(paper, item), text
 
 
-def ranked_pages(papers, clauses, limit):
-    locations = [None]
-    with closing(sqlite3.connect(":memory:")) as db:
-        db.execute("CREATE VIRTUAL TABLE evidence USING fts5(body)")
-        for location, text in page_rows(papers):
-            rowid = len(locations)
-            db.execute("INSERT INTO evidence(rowid, body) VALUES (?, ?)", (rowid, text))
-            locations.append(location)
-        match_mode = "all_groups"
-        query = " AND ".join(clauses)
-        matched = db.execute("SELECT count(*) FROM evidence WHERE evidence MATCH ?", (query,)).fetchone()[0]
-        if not matched and len(clauses) > 1:
-            match_mode = "any_group"
-            query = " OR ".join(clauses)
-            matched = db.execute("SELECT count(*) FROM evidence WHERE evidence MATCH ?", (query,)).fetchone()[0]
-        hits = db.execute(
-            "SELECT rowid, snippet(evidence, 0, '', '', ' … ', 48) "
-            "FROM evidence WHERE evidence MATCH ? ORDER BY bm25(evidence), rowid LIMIT ?",
-            (query, limit),
-        )
-        results = [
-            {**locations[rowid], "excerpt": " ".join(snippet.split())[:360]}
-            for rowid, snippet in hits
-        ]
-    return match_mode, matched, results
+def ranked_pages(papers, clauses, limit, granularity='page'):
+    stored = {}
+    with closing(memory_index()) as db:
+        for paper in sorted(papers,key=lambda item:item['id']):
+            pages = load_json(Path(paper['page_text_file']))
+            for unit in units(paper,pages,granularity):
+                rowid = len(stored) + 1
+                stored[rowid] = unit
+                insert_unit(db,rowid,granularity,unit['text'],paper['id'],unit['number'],unit['ordinal'])
+        mode,count,rowids = rank(db,clauses,limit,granularity)
+    return mode,count,[result_item(stored[rowid]['location'],stored[rowid]['text'],clauses) for rowid in rowids]
 
 
-def search(query, paper_ids, limit):
+def search(query, paper_ids, limit, all_documents=False, granularity='page'):
     ids = list(dict.fromkeys(paper_ids))
     if len(ids) > 5:
         raise ValueError("Search at most five selected documents.")
-    catalog = {paper["id"]: paper for paper in load_json(INDEX / "papers.json")["papers"]}
-    unknown = [paper_id for paper_id in ids if paper_id not in catalog]
-    if unknown:
-        raise ValueError("Unknown document ID: " + ", ".join(unknown))
     terms, groups = expand(query)
     clauses = make_clauses(groups)
+    if all_documents or cache_path(INDEX).exists():
+        if all_documents and ids:
+            raise ValueError('Choose selected documents or --all, not both.')
+        result = search_cache(INDEX, clauses, None if all_documents else ids, limit,granularity)
+        return {**terms, **result, 'omitted': result['matched'] - len(result['results']),
+                'backend': 'persistent_fts5', 'scope': 'all' if all_documents else ids,
+                'note': 'Read the source pages before citing. Scores rank matches; they are not confidence.'}
+    catalog = {paper['id']:paper for paper in load_json(INDEX / 'papers.json')['papers']}
+    if not ids or any(identifier not in catalog for identifier in ids):
+        raise ValueError('Select known document IDs.')
     match_mode, matched, results = "unmapped_query", 0, []
     if clauses:
-        match_mode, matched, results = ranked_pages([catalog[paper_id] for paper_id in ids], clauses, limit)
+        match_mode, matched, results = ranked_pages([catalog[paper_id] for paper_id in ids], clauses, limit,granularity)
     return {
         **terms, "match_mode": match_mode, "matched": matched, "omitted": matched - len(results),
-        "results": results,
+        "results": results, 'granularity':granularity, 'ranking_scope':'selected_documents',
         "note": "Snippets locate evidence. Read the source unit; inspect formulas and tables on the original page.",
     }
 
@@ -128,14 +117,17 @@ def main():
     terms.add_argument("query")
     pages = commands.add_parser("search", help="rank pages in selected indexed documents")
     pages.add_argument("query")
-    pages.add_argument("--paper", action="append", required=True)
+    scope = pages.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--paper", action="append", default=[])
+    scope.add_argument("--all", action="store_true", help="search the full catalog using a prebuilt persistent index")
     pages.add_argument("--limit", type=int, choices=range(1, 21), default=4)
+    pages.add_argument('--granularity',choices=GRANULARITIES,default='page')
     args = parser.parse_args()
     try:
         if args.command == "terms":
             output, _ = expand(args.query)
         else:
-            output = search(args.query, args.paper, args.limit)
+            output = search(args.query, args.paper, args.limit, args.all,args.granularity)
     except (ValueError, KeyError, OSError, sqlite3.Error) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False))
         return 2
