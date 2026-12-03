@@ -1,5 +1,7 @@
 # Reference Book Library Skill
 
+[English](README.en.md)
+
 一个用于 Codex 的本地 PDF 文献检索 Skill。它把书目筛选、关键词定位、证据页读取和引用核对接到一起。书籍支持目录导航和 SQLite FTS5 检索，论文支持逐层筛选、中英文检索词映射和 BM25 页排序。
 
 Local PDF library search for Codex. It indexes PDFs on your machine and retrieves evidence by document and PDF page. Python 3.11+ with SQLite FTS5 is required. No model API key is required for indexing or retrieval.
@@ -53,6 +55,10 @@ python scripts/library.py verify --sources
 ```
 
 索引从可提取的 PDF 文字、标题元数据和书签起步。扫描页会标记为低文字页，公式、表格和双栏阅读顺序应按原页核对。若需要关键词或摘要筛选，可在本地 `papers.json` 中补充 `author_keywords`、`curated_tags` 和 `abstract`，再用 `--stage keywords` 或 `--stage abstract` 检索。
+
+## LangChain 参考示例
+
+[LangChain 示例](examples/langchain/README.md)包含固定两步 RAG 和工具调用 Agent。两者复用本地索引。固定流程可离线预览提示词、比较四种检索方法，也可接入 DeepSeek 生成回答。Agent 由模型选择候选论文、检索词和补查步骤。
 
 ## 开发检查
 
